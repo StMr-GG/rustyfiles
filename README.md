@@ -1,3 +1,16 @@
+> [!IMPORTANT]
+> **Unofficial fork — this is not the original project.**
+> This repository (`StMr-GG/rustyfiles`) is a personal fork of
+> [**gelenmedya/rustyfiles**](https://github.com/gelenmedya/rustyfiles), created and maintained by
+> **Özer Güzel (@gelenmedya)**. Almost everything in this repository — the code, this README, the
+> images, and the download and sponsor links below — is the original author's work, released under
+> the MIT license (see [LICENSE](LICENSE); the original copyright notice is kept unchanged).
+> **Fork no oficial:** mi único cambio en esta rama es el commit `6eaec75` ("Add left and top dock
+> edges", rama `dock-4edge`): bordes Left/Top para el dock. Los binarios y sponsors de esta página
+> apuntan al proyecto original. Detalle y alcance en [FORK.md](FORK.md).
+> Para descargar la versión oficial o contribuir, andá al repositorio upstream:
+> <https://github.com/gelenmedya/rustyfiles>.
+
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·
