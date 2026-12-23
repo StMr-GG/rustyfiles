@@ -1029,7 +1029,7 @@ fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
     let edge = host::dock_edge(cx);
-    if edge == rf_win::dock::layout::DockEdge::Right {
+    if edge != rf_win::dock::layout::DockEdge::Bottom {
         if overflow_rect(cx).is_some_and(|r| r.contains(cursor.0, cursor.1)) {
             return Some(ts::drop_target(&Geometry { glass: Rect::new(0, 0, 0, 0), scale: unit, visible: st.lay.visible.len(), chevron: false, overflow: overflow_rect(cx) }, cursor));
         }

@@ -838,18 +838,30 @@ fn secondary_taskbars() -> Vec<Rect> {
 fn untrim_autohidden(asked: Rect, got: Rect, bars: &[Rect], edge: DockEdge) -> Rect {
     let across = |b: &Rect| match edge {
         DockEdge::Bottom => b.left < asked.right && b.right > asked.left && b.right - b.left >= (asked.right - asked.left) / 2,
+        
+        DockEdge::Top => b.left < asked.right && b.right > asked.left && b.right - b.left >= (asked.right - asked.left) / 2,
         DockEdge::Right => b.top < asked.bottom && b.bottom > asked.top && b.bottom - b.top >= (asked.bottom - asked.top) / 2,
+    
+        DockEdge::Left => b.top < asked.bottom && b.bottom > asked.top && b.bottom - b.top >= (asked.bottom - asked.top) / 2,
     };
     let (cut, thick): (i32, fn(&Rect) -> i32) = match edge {
         DockEdge::Bottom => (asked.bottom - got.bottom, |b| b.bottom - b.top),
+        
+        DockEdge::Top => (asked.top - got.top, |b| b.bottom - b.top),
         DockEdge::Right => (asked.right - got.right, |b| b.right - b.left),
+    
+        DockEdge::Left => (asked.left - got.left, |b| b.right - b.left),
     };
     if cut <= 0 || !bars.iter().any(|b| across(b) && (thick(b) - cut).abs() <= 1) {
         return got;
     }
     match edge {
         DockEdge::Bottom => Rect::new(got.left, got.top, got.right, asked.bottom),
+        
+        DockEdge::Top => Rect::new(got.left, asked.top, got.right, got.bottom),
         DockEdge::Right => Rect::new(got.left, got.top, asked.right, got.bottom),
+    
+        DockEdge::Left => Rect::new(asked.left, got.top, got.right, got.bottom),
     }
 }
 
@@ -893,7 +905,11 @@ impl AppBarCalls for RealBar {
         let mut d = bar_data(self.hwnd);
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
+
+        DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
+
+        DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) };
@@ -912,7 +928,11 @@ impl AppBarCalls for RealBar {
         let mut d = bar_data(self.hwnd);
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
+
+        DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
+
+        DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) };

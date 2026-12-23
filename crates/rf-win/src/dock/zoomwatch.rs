@@ -339,10 +339,34 @@ pub fn band_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout
         }
         BOOL(1)
     }
-    // the edge a docked window stands on: the monitor's work area as it is now
+    // the edge a docked window stands on: the monitor's work area as it is now. A left-edge dock is the
+    // horizontal mirror of a right-edge dock across the monitor's vertical centreline (the host mirrors
+    // the finished geometry the same way in `geo_for`); mirror the glass here too so the shared
+    // bottom-edge "docked under" test, which only looks at the logical bottom, works for it unchanged.
     let edge = glass.and_then(|glass| {
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some(Edge { work_bottom: if position == super::layout::DockEdge::Right { mi.rcWork.right } else { mi.rcWork.bottom }, glass: super::layout::edge_axes(glass, position), position })
+        unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some({
+            let mirror_x = match position {
+                super::layout::DockEdge::Left => Some((mi.rcMonitor.left + mi.rcMonitor.right) / 2),
+                _ => None,
+            };
+            let work_edge = match position {
+                super::layout::DockEdge::Bottom => mi.rcWork.bottom,
+                super::layout::DockEdge::Top => mi.rcWork.top,
+                super::layout::DockEdge::Right => mi.rcWork.right,
+                super::layout::DockEdge::Left => mi.rcWork.left,
+            };
+            // mirrored across the centreline, the left work edge sits where the right one would
+            let work_bottom = match mirror_x {
+                Some(cx) => 2 * cx - work_edge,
+                None => work_edge,
+            };
+            let g = match mirror_x {
+                Some(cx) => super::layout::mirror_x(glass, cx),
+                None => glass,
+            };
+            Edge { work_bottom, glass: super::layout::edge_axes(g, position), position, mirror_x }
+        })
     });
     let mut walk = Walk { monitor, pid: std::process::id(), edge, found: false, zoomed: false, holder: None };
     unsafe {
@@ -384,6 +408,11 @@ struct Edge {
     work_bottom: i32,
     glass: Rect,
     position: super::layout::DockEdge,
+    /// For a left-edge dock, the monitor's vertical centreline x to mirror a window rect across before the
+    /// `edge_axes` transpose. A left dock is the horizontal mirror of a right dock (the host mirrors the
+    /// finished geometry the same way in `geo_for`); mirroring here turns the shared bottom-edge "docked
+    /// under" test into one that works for it unchanged. `None` for the other edges, which need no mirror.
+    mirror_x: Option<i32>,
 }
 
 struct Walk {
@@ -413,7 +442,13 @@ fn is_docked(h: HWND, style: u32, edge: Option<Edge>) -> bool {
     if unsafe { GetWindowRect(h, &mut r) }.is_err() {
         return false;
     }
-    let rect = super::layout::edge_axes(Rect::new(r.left, r.top, r.right, r.bottom), edge.position);
+    let mut raw = Rect::new(r.left, r.top, r.right, r.bottom);
+    // a left-edge dock is the horizontal mirror of a right-edge dock: reflect the window across the
+    // monitor centreline so its left edge lands on the logical bottom the bottom-edge test checks
+    if let Some(cx) = edge.mirror_x {
+        raw = super::layout::mirror_x(raw, cx);
+    }
+    let rect = super::layout::edge_axes(raw, edge.position);
     if rect.bottom < edge.work_bottom - super::thin::DOCK_ABOVE { return false; }
     // (the invisible frame under the edge is as thick as the window's own scale makes it)
     let scale = match unsafe { GetDpiForWindow(h) } {

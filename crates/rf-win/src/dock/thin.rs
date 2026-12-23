@@ -1,4 +1,4 @@
-﻿//! The thin dock: while a maximised window is on the dock's monitor the middle island drops to the height of the side islands, so the
+//! The thin dock: while a maximised window is on the dock's monitor the middle island drops to the height of the side islands, so the
 //! screen gives that room to the window, and grows back to its full size when the pointer comes near. Pure rules, no window and no
 //! clock of their own: the app feeds them facts and the time, and every rule has a test.
 //!
@@ -526,7 +526,12 @@ pub fn counts_as_maximized(f: &WinFacts) -> bool {
 /// the dock, or to an upper quarter, is not under it and changes nothing; one that ends lower than the edge goes under the dock like
 /// under any taskbar.
 pub fn docked_under(window: Rect, work_bottom: i32, glass: Rect, below: i32) -> bool {
-    window.bottom >= work_bottom - DOCK_ABOVE && window.bottom <= work_bottom + below.max(0) && window.top < work_bottom && window.left < glass.right && window.right > glass.left
+    // The glass may be left/right-inverted by an edge transpose (a top-edge dock's middle island), so
+    // compare the along-edge spans as intervals rather than assuming `left < right`. For the usual
+    // non-inverted rects this is byte-for-byte the original test.
+    let glass_l = glass.left.min(glass.right);
+    let glass_r = glass.left.max(glass.right);
+    window.bottom >= work_bottom - DOCK_ABOVE && window.bottom <= work_bottom + below.max(0) && window.top < work_bottom && window.left.min(window.right) < glass_r && window.left.max(window.right) > glass_l
 }
 
 /// How far under the work area's bottom a docked window's rectangle may end on a monitor of this scale ([`DOCK_BELOW`]), device px.

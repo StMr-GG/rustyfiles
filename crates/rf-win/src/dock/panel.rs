@@ -63,7 +63,21 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
 pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => place(glass, size, scale, side, work),
+        
+        DockEdge::Top => place(glass, size, scale, side, work),
         DockEdge::Right => {
+            let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
+            let w = px(size.0, scale).clamp(1, right - work.left);
+            let h = px(size.1, scale).clamp(1, work.height().max(1));
+            let wanted = match side {
+                Side::Left => glass.top,
+                Side::Right => glass.bottom - h,
+            };
+            let top = wanted.clamp(work.top, (work.bottom - h).max(work.top));
+            Rect::from_xywh(right - w, top, w, h)
+        }
+    
+        DockEdge::Left => {
             let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
             let w = px(size.0, scale).clamp(1, right - work.left);
             let h = px(size.1, scale).clamp(1, work.height().max(1));
@@ -103,6 +117,17 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
             let top = (bottom - panel.height()).max(work.top);
             Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
         }
+        
+        DockEdge::Top => {
+            let top = others
+                .iter()
+                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left)
+                .map(|o| o.bottom + gap)
+                .fold(panel.top, i32::max)
+                .min(work.bottom - 1);
+            let bottom = (top + panel.height()).min(work.bottom);
+            Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
+        }
         DockEdge::Right => {
             let right = others
                 .iter()
@@ -111,6 +136,17 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
                 .fold(panel.right, i32::min)
                 .max(work.left + 1);
             let left = (right - panel.width()).max(work.left);
+            Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
+        }
+    
+        DockEdge::Left => {
+            let left = others
+                .iter()
+                .filter(|o| o.width() > 0 && o.height() > 0 && o.top < panel.bottom && o.bottom > panel.top)
+                .map(|o| o.right + gap)
+                .fold(panel.left, i32::max)
+                .min(work.right - 1);
+            let right = (left + panel.width()).min(work.right);
             Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
         }
     }

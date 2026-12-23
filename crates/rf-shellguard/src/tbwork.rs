@@ -27,11 +27,29 @@ use crate::statefile::WorkAreaRec;
 use crate::tbmodel::{MonitorGeom, WorkChange};
 
 /// The edge occupied by the dock, independently of the hidden Explorer taskbar.
+///
+/// `Bottom` and `Right` are the edges the UI exposes. `Left` and `Top` are reached only through
+/// per-monitor placement (a dock mirrored onto a secondary monitor): see `rf-app`'s dock host, where
+/// a secondary dock takes the edge opposite its primary's. The layout and band code treat any edge
+/// other than `Bottom` as a vertical side edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DockEdge {
     #[default]
     Bottom,
     Right,
+    Left,
+    Top,
+}
+
+/// The edge opposite a vertical side edge's hand: `Right` <-> `Left`, `Bottom` <-> `Bottom`, `Top` <-> `Top`.
+/// Used to place a secondary dock on the hand that meets the primary's in the middle of a multi-monitor span.
+pub fn opposite(edge: DockEdge) -> DockEdge {
+    match edge {
+        DockEdge::Right => DockEdge::Left,
+        DockEdge::Left => DockEdge::Right,
+        DockEdge::Bottom => DockEdge::Bottom,
+        DockEdge::Top => DockEdge::Top,
+    }
 }
 
 /// A monitor minus the dock's reservation. Leave at least one pixel of usable space.
@@ -41,6 +59,8 @@ pub fn monitor_less_band_on(monitor: [i32; 4], thickness: i32, edge: DockEdge) -
     match edge {
         DockEdge::Bottom => [left, top, right, (bottom - thickness).max(top + 1)],
         DockEdge::Right => [left, top, (right - thickness).max(left + 1), bottom],
+        DockEdge::Top => [left, (top + thickness).min(bottom - 1), right, bottom],
+        DockEdge::Left => [(left + thickness).min(right - 1), top, right, bottom],
     }
 }
 
@@ -220,6 +240,8 @@ impl EdgePlan {
         Some(match edge {
             DockEdge::Bottom => [l, target[3], r, b],
             DockEdge::Right => [target[2], t, r, b],
+            DockEdge::Top => [l, t, r, target[1]],
+            DockEdge::Left => [l, t, target[0], b],
         })
     }
 }

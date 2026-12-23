@@ -47,11 +47,34 @@ impl Rect {
 
 /// Convert between screen coordinates and the dock's along-edge/inward axes.
 /// The right edge's along-edge coordinate is screen Y. This conversion is its own inverse.
+/// Maps a rectangle between physical screen coordinates and the `DockEdge::Bottom` "logical" space the
+/// layout is computed in. This is the forward (physical -> logical) direction.
+///
+/// `Bottom` and `Right` keep the original behaviour; `Top` is the vertical mirror of `Bottom`. `Left` is a
+/// vertical edge too, but a left-edge dock is the *horizontal mirror* of a right-edge dock across the
+/// monitor's centreline -- a transform that needs the monitor's width, which this pure function does not
+/// have. So here `Left` is treated exactly like `Right` (the same transpose); the host's `geo_for` applies
+/// the centreline mirror to the finished `Geo` (`islands` and `placements`) when the edge is `Left`. That
+/// keeps this function a coordinate permutation (its own inverse for every edge) and leaves the
+/// existing `Bottom`/`Right`/`Top` paths byte-for-byte unchanged.
 pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => rect,
-        DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+        DockEdge::Right | DockEdge::Left => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+        DockEdge::Top => Rect::new(rect.right, rect.bottom, rect.left, rect.top),
     }
+}
+
+/// The inverse of [`edge_axes`]: from the bottom-edge "logical" space back to physical screen coordinates.
+/// For every edge this equals [`edge_axes`] (a permutation), so `Left` is also handled by the host mirror.
+pub fn edge_axes_back(rect: Rect, edge: DockEdge) -> Rect {
+    edge_axes(rect, edge)
+}
+
+/// Mirror `rect` across the vertical line `x = cx` (used by the host to turn a right-edge layout into a
+/// left-edge one). The y-axis is untouched; only the horizontal position flips.
+pub fn mirror_x(rect: Rect, cx: i32) -> Rect {
+    Rect::new(2 * cx - rect.right, rect.top, 2 * cx - rect.left, rect.bottom)
 }
 
 /// Distance of every island's bottom edge from the bottom of the work area, logical px. The same room is kept above the middle island
@@ -246,9 +269,9 @@ pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, si
 pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32, edge: DockEdge) -> Islands {
     let layout = islands_with(edge_axes(work, edge), scale, widths, side_height);
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: edge_axes_back(layout.left, edge),
+        middle: edge_axes_back(layout.middle, edge),
+        right: edge_axes_back(layout.right, edge),
     }
 }
 
@@ -259,16 +282,18 @@ pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32,
 /// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (the bottom
 /// edge only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
 pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>) -> Islands {
-    let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
+    // Any edge other than `Bottom` is a vertical side edge (Right or Left): with `side_tall`, the side columns
+    // keep their own scaled height, not the middle island's. `Bottom` alone is horizontal.
+    let side_base = if edge != DockEdge::Bottom && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
-    let at_least_middle = side_tall && edge != DockEdge::Right;
+    let at_least_middle = side_tall && edge == DockEdge::Bottom;
     let bottom = edge == DockEdge::Bottom;
     let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: edge_axes_back(layout.left, edge),
+        middle: edge_axes_back(layout.middle, edge),
+        right: edge_axes_back(layout.right, edge),
     }
 }
 
@@ -334,8 +359,8 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: 
     };
     let p = placements(&logical, edge_axes(monitor, edge), scale, shadow);
     let physical = |p: Placement| Placement {
-        window: edge_axes(p.window, edge),
-        glass: edge_axes(p.glass, edge),
+        window: edge_axes_back(p.window, edge),
+        glass: edge_axes_back(p.glass, edge),
     };
     Placements { left: physical(p.left), middle: physical(p.middle), right: physical(p.right) }
 }
@@ -383,7 +408,7 @@ pub fn placement_area(work: Rect, band: Option<Rect>, monitor: Rect) -> Rect {
 }
 
 pub fn placement_area_on_edge(work: Rect, band: Option<Rect>, monitor: Rect, edge: DockEdge) -> Rect {
-    edge_axes(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
+    edge_axes_back(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
 }
 
 #[cfg(test)]
@@ -487,6 +512,31 @@ mod tests {
         let reserve = Rect::new(-80, 100, 0, 1540);
         let usable = Rect::new(-1920, 100, -80, 1540);
         assert_eq!(placement_area_on_edge(usable, Some(reserve), work, DockEdge::Right), work);
+    }
+
+    #[test]
+    fn edge_axes_is_its_own_inverse_for_every_edge() {
+        // the layout relies on `edge_axes` being a permutation (its own inverse) for all four edges:
+        // the host mirrors a left dock across the centreline and `zoomwatch` does the same to detect
+        // docked windows, both depending on the transpose round-tripping exactly
+        let r = Rect::new(10, 20, 30, 40);
+        for edge in [DockEdge::Bottom, DockEdge::Right, DockEdge::Left, DockEdge::Top] {
+            assert_eq!(edge_axes(edge_axes(r, edge), edge), r);
+        }
+    }
+
+    #[test]
+    fn a_left_docked_window_mirrors_to_the_right_edge_coordinate() {
+        // `zoomwatch` mirrors a left-edge dock's window and glass across the monitor centreline, then reuses
+        // the right-edge "docked under" test (which checks the logical bottom). This must put a window
+        // snapped to the work area's left edge at the logical bottom the test compares against.
+        let monitor = Rect::new(0, 0, 2560, 1440);
+        let cx = (monitor.left + monitor.right) / 2;
+        let work = Rect::new(0, 0, 2480, 1440);
+        let window = Rect::new(work.left, work.top, work.left + 1200, work.bottom); // snapped to the left
+        let logical = edge_axes(mirror_x(window, cx), DockEdge::Left);
+        let work_bottom = 2 * cx - work.left; // `band_on_edge`'s formula for a left edge
+        assert_eq!(logical.bottom, work_bottom);
     }
 
     #[test]
