@@ -1,0 +1,1018 @@
+diff --git a/crates/rf-app/src/dock/band_backdrop.rs b/crates/rf-app/src/dock/band_backdrop.rs
+index cefa5c8..df6c92a 100644
+--- a/crates/rf-app/src/dock/band_backdrop.rs
++++ b/crates/rf-app/src/dock/band_backdrop.rs
+@@ -180,6 +180,17 @@ fn inset_start_rect(start_raw: Rect, win_rect: Rect, radius_px: f32, edge: DockE
+                 start_raw.bottom.clamp(win_rect.top, win_rect.bottom),
+             )
+         }
++        
++        DockEdge::Top => {
++            let l = (start_raw.left + inset).min((start_raw.left + start_raw.right) / 2);
++            let r = (start_raw.right - inset).max(l + 1);
++            Rect::new(
++                l.clamp(win_rect.left, win_rect.right),
++                start_raw.top.clamp(win_rect.top, win_rect.bottom),
++                r.clamp(win_rect.left, win_rect.right),
++                start_raw.bottom.clamp(win_rect.top, win_rect.bottom),
++            )
++        }
+         DockEdge::Right => {
+             let t = (start_raw.top + inset).min((start_raw.top + start_raw.bottom) / 2);
+             let b = (start_raw.bottom - inset).max(t + 1);
+@@ -190,6 +201,17 @@ fn inset_start_rect(start_raw: Rect, win_rect: Rect, radius_px: f32, edge: DockE
+                 b.clamp(win_rect.top, win_rect.bottom),
+             )
+         }
++    
++        DockEdge::Left => {
++            let t = (start_raw.top + inset).min((start_raw.top + start_raw.bottom) / 2);
++            let b = (start_raw.bottom - inset).max(t + 1);
++            Rect::new(
++                start_raw.left.clamp(win_rect.left, win_rect.right),
++                t.clamp(win_rect.top, win_rect.bottom),
++                start_raw.right.clamp(win_rect.left, win_rect.right),
++                b.clamp(win_rect.top, win_rect.bottom),
++            )
++        }
+     }
+ }
+ 
+diff --git a/crates/rf-app/src/dock/host.rs b/crates/rf-app/src/dock/host.rs
+index eb524dc..e80dd84 100644
+--- a/crates/rf-app/src/dock/host.rs
++++ b/crates/rf-app/src/dock/host.rs
+@@ -351,6 +351,9 @@ struct Dock {
+     /// The monitor as this dock was last placed for. The home dock's is only kept for the rectangle lists; it asks the system watcher for
+     /// its area (the band) every time.
+     monitor: MonitorInfo,
++    /// The edge this dock's islands stand on. The home dock follows `prefs.position`; a secondary dock mirrors it (a right-edge primary
++    /// meets a left-edge secondary in the middle of a multi-monitor span). Per-dock so the two can differ.
++    edge: DockEdge,
+     placed: Vec<Placed>,
+     left: Option<Entity<LeftIsland>>,
+     /// The middle island, told when the dock's size changes (its icons are asked for again at the new size).
+@@ -461,7 +464,8 @@ impl Host {
+             self.system.as_ref().and_then(|s| s.placement_area()).or_else(|| rf_win::dock::primary_monitor().map(|m| (m, m.work)))
+         } else {
+             let told: &[i32] = if self.hide_in_force { &dock.told_bands } else { &[] };
+-            let edge = self.prefs.position;
++            // a secondary dock keeps its own edge (a left dock mirrors the home's right), not the home position
++            let edge = dock.edge;
+             let area = monitors::placement_area(layout::edge_axes(dock.monitor.rect, edge), layout::edge_axes(dock.monitor.work, edge), told);
+             Some((dock.monitor, layout::edge_axes(area, edge)))
+         }
+@@ -475,21 +479,21 @@ impl Host {
+     /// The layout for a dock's display as it is now.
+     fn compute_geo(&self, dock: &Dock) -> Option<Geo> {
+         let (mon, area) = self.area_of(dock)?;
+-        let size = fitted_factor(self.prefs.size, &mon, self.prefs.position);
+-        let side_size = fitted_side_factor(&self.prefs, &mon);
+-        Some(geo_for(&mon, area, dock.widths, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.left_centre, self.prefs.position))
++        let size = fitted_factor(self.prefs.size, &mon, dock.edge);
++        let side_size = fitted_side_factor(&self.prefs, &mon, dock.edge);
++        Some(geo_for(&mon, area, dock.widths, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.left_centre, dock.edge))
+     }
+ 
+     /// The scale and the size factor a dock is drawn at.
+     fn scale_size_of(&self, dock: &Dock) -> Option<(f32, f32)> {
+         let (mon, _) = self.area_of(dock)?;
+-        Some((mon.scale(), fitted_factor(self.prefs.size, &mon, self.prefs.position)))
++        Some((mon.scale(), fitted_factor(self.prefs.size, &mon, dock.edge)))
+     }
+ 
+     /// The scale and the side-island size factor a dock is drawn at.
+     fn scale_side_size_of(&self, dock: &Dock) -> Option<(f32, f32)> {
+         let (mon, _) = self.area_of(dock)?;
+-        Some((mon.scale(), fitted_side_factor(&self.prefs, &mon)))
++        Some((mon.scale(), fitted_side_factor(&self.prefs, &mon, dock.edge)))
+     }
+ 
+     /// What a dock holds at its width now (the home dock: everything, at every width).
+@@ -498,10 +502,10 @@ impl Host {
+             return Content::HOME;
+         }
+         let Some((mon, area)) = self.area_of(dock) else { return dock.content };
+-        let unit = rf_win::dock::size::unit(mon.scale(), fitted_factor(self.prefs.size, &mon, self.prefs.position)).max(0.01);
+-        let side_unit = rf_win::dock::size::unit(mon.scale(), fitted_side_factor(&self.prefs, &mon)).max(0.01);
+-        // (on the right edge the side islands stand, and are measured along it: issue 2192)
+-        let vertical = self.prefs.position == DockEdge::Right;
++        let unit = rf_win::dock::size::unit(mon.scale(), fitted_factor(self.prefs.size, &mon, dock.edge)).max(0.01);
++        let side_unit = rf_win::dock::size::unit(mon.scale(), fitted_side_factor(&self.prefs, &mon, dock.edge)).max(0.01);
++        // (on a side edge the side islands stand vertically, and are measured along it: issue 2192)
++        let vertical = dock.edge != DockEdge::Bottom;
+         let (left_field, right_with_bell) = plan::secondary_lengths(vertical, Search::Field, self.clock_width, true);
+         let (left_button, _) = plan::secondary_lengths(vertical, Search::Button, self.clock_width, true);
+         // (the launchers at the left island's right end are part of what it wants, so the search field gives way before the middle
+@@ -511,7 +515,7 @@ impl Host {
+         monitors::content(
+             false,
+             &Wants {
+-                area: layout::edge_axes(area, self.prefs.position).width() as f32 / side_unit,
++                area: layout::edge_axes(area, dock.edge).width() as f32 / side_unit,
+                 left_field,
+                 left_button,
+                 right_with_bell,
+@@ -538,8 +542,8 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size:
+     let scale = mon.scale();
+     let unit = rf_win::dock::size::unit(scale, size);
+     let side_unit = rf_win::dock::size::unit(scale, side_size);
+-    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge == DockEdge::Right, edge, apps_left, left_centre.map(f32::from));
+-    Geo {
++    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge != DockEdge::Bottom, edge, apps_left, left_centre.map(f32::from));
++    let mut geo = Geo {
+         scale,
+         unit,
+         side_unit,
+@@ -547,7 +551,23 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size:
+         placements: layout::placements_on_edge(&islands, mon.rect, unit, layout::shadow_on(), edge),
+         growth_px: layout::growth_room_on_edge(&islands, unit, edge),
+         area_width: layout::edge_axes(area, edge).width(),
+-    }
++    };
++    // A left-edge dock is the horizontal mirror of a right-edge dock across the monitor's vertical centreline: a pure coordinate
++    // permutation cannot express it, so the layout above builds a right-edge result and we flip every physical rectangle's x here.
++    // `growth_px` and `area_width` are widths along the edge and are untouched by the mirror.
++    if edge == DockEdge::Left {
++        let cx = (mon.rect.left + mon.rect.right) / 2;
++        geo.islands.left = layout::mirror_x(geo.islands.left, cx);
++        geo.islands.middle = layout::mirror_x(geo.islands.middle, cx);
++        geo.islands.right = layout::mirror_x(geo.islands.right, cx);
++        geo.placements.left.window = layout::mirror_x(geo.placements.left.window, cx);
++        geo.placements.left.glass = layout::mirror_x(geo.placements.left.glass, cx);
++        geo.placements.middle.window = layout::mirror_x(geo.placements.middle.window, cx);
++        geo.placements.middle.glass = layout::mirror_x(geo.placements.middle.glass, cx);
++        geo.placements.right.window = layout::mirror_x(geo.placements.right.window, cx);
++        geo.placements.right.glass = layout::mirror_x(geo.placements.right.glass, cx);
++    }
++    geo
+ }
+ 
+ /// The size factor the dock is drawn at on this monitor: the setting, cut to what the screen's width can hold (`size_live::fit_to_width`).
+@@ -558,14 +578,27 @@ fn fitted_factor(size: super::size_pref::DockSizePref, mon: &MonitorInfo, edge:
+ 
+ /// The size factor the left and right islands are drawn at on this monitor: `dock_side_size` (or `dock_size` when `dock_side_same`
+ /// is on), cut to what the screen's width can hold so the two side islands never overlap on a narrow display.
+-fn fitted_side_factor(prefs: &Prefs, mon: &MonitorInfo) -> f32 {
++fn fitted_side_factor(prefs: &Prefs, mon: &MonitorInfo, edge: DockEdge) -> f32 {
+     let permille = super::size_pref::side_permille(prefs.side_same, prefs.side_size, prefs.size);
+-    size_live::factor(size_live::fit_to_width(permille, layout::edge_axes(mon.work, prefs.position).width() as f32 / mon.scale()))
++    size_live::factor(size_live::fit_to_width(permille, layout::edge_axes(mon.work, edge).width() as f32 / mon.scale()))
++}
++
++/// The edge opposite a vertical side edge's hand: `Right` <-> `Left`, `Bottom` <-> `Bottom`, `Top` <-> `Top`.
++/// Used to place a secondary dock on the hand that meets the primary's in the middle of a multi-monitor span.
++fn mirror_edge(edge: DockEdge) -> DockEdge {
++    match edge {
++        DockEdge::Right => DockEdge::Left,
++        DockEdge::Left => DockEdge::Right,
++        DockEdge::Bottom => DockEdge::Bottom,
++        DockEdge::Top => DockEdge::Top,
++    }
+ }
+ 
+ /// Whether a size slider is at work: the islands follow it but the deferred work (the band, the icons) has not been done yet.
++/// Returns the edge of the *active* dock so panels and geometry that ask for "the edge" get the monitor they are on
++/// (a secondary dock mirrors the primary's edge); with no host it falls back to the saved setting.
+ pub fn dock_edge(cx: &App) -> DockEdge {
+-    cx.try_global::<Host>().map_or_else(|| cx.try_global::<Settings>().map_or(DockEdge::Bottom, |s| s.dock_position.edge()), |h| h.prefs.position)
++    cx.try_global::<Host>().map_or_else(|| cx.try_global::<Settings>().map_or(DockEdge::Bottom, |s| s.dock_position.edge()), |h| h.active_dock().edge)
+ }
+ 
+ /// The device names of the secondary monitors that have a dock right now: the host keeps their work areas itself when no shell window
+@@ -582,7 +615,8 @@ pub fn start_in_middle(cx: &App) -> bool {
+ }
+ 
+ pub fn vertical(cx: &App) -> bool {
+-    dock_edge(cx) == DockEdge::Right
++    // Any edge other than `Bottom` is a vertical side edge (Right or Left).
++    dock_edge(cx) != DockEdge::Bottom
+ }
+ 
+ pub fn size_drag_active(cx: &App) -> bool {
+@@ -640,7 +674,7 @@ pub fn full_glass_span_on(mon: MonId, cx: &App) -> Option<Rect> {
+     let edge = host.prefs.position;
+     let axes = |r| layout::edge_axes(r, edge);
+     let logical = Islands { left: axes(geo.islands.left), middle: axes(geo.islands.middle), right: axes(geo.islands.right) };
+-    Some(axes(full_glass_span(&logical, host.prefs.side_tall || edge == DockEdge::Right)))
++    Some(axes(full_glass_span(&logical, host.prefs.side_tall || edge != DockEdge::Bottom)))
+ }
+ 
+ fn full_glass_span(islands: &Islands, side_tall: bool) -> Rect {
+@@ -1019,7 +1053,7 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
+     let edge = host.prefs.position;
+     // (a vertical dock's side islands are columns as wide as the middle island at rest and keep that width while the dock is thin:
+     // the date needs it, see `size_pref::band_thickness_for`)
+-    let tall = host.prefs.side_tall && edge != DockEdge::Right;
++    let tall = host.prefs.side_tall && edge == DockEdge::Bottom;
+     let Some(dock) = host.dock_mut(mon) else { return };
+     let Some(geo) = dock.geo else { return };
+     let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, sq);
+@@ -1071,7 +1105,7 @@ pub fn request_layout(cx: &mut App) {
+     let Some(host) = host_mut(cx) else { return };
+     let edge = host.prefs.position;
+     // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
+-    let tall = host.prefs.side_tall && edge != DockEdge::Right;
++    let tall = host.prefs.side_tall && edge == DockEdge::Bottom;
+     let mut jobs: Vec<Job> = Vec::new();
+     for (id, sq) in squeezes {
+         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
+@@ -1526,7 +1560,7 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
+                     let (scale, size) = host.scale_size_of(d)?;
+                     let unit = rf_win::dock::size::unit(scale, size);
+                     let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
+-                    Some((name, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin_on(d.id, cx))))
++                    Some((name, band_thickness_for(unit, side_unit, d.edge != DockEdge::Bottom, super::thin::band_is_thin_on(d.id, cx))))
+                 })
+                 .collect()
+         }
+@@ -1564,11 +1598,11 @@ fn apply_home_reserve(cx: &mut App) {
+         let (unit, side_unit) = host.area().map_or((1.0, 1.0), |(m, _)| {
+             (
+                 rf_win::dock::size::unit(m.scale(), fitted_factor(host.prefs.size, &m, host.prefs.position)),
+-                rf_win::dock::size::unit(m.scale(), fitted_side_factor(&host.prefs, &m)),
++                rf_win::dock::size::unit(m.scale(), fitted_side_factor(&host.prefs, &m, host.prefs.position)),
+             )
+         });
+         // (the thin band while the thin dock's setting is on, whatever the windows do: see thin.rs)
+-        let thickness = band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin(cx));
++        let thickness = band_thickness_for(unit, side_unit, host.prefs.position != DockEdge::Bottom, super::thin::band_is_thin(cx));
+         system.reserve_on(Some(thickness), host.prefs.position);
+         Some(thickness)
+     } else {
+@@ -1777,6 +1811,8 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
+         id,
+         name: Some(d.name.clone()),
+         monitor: d.info,
++        // A secondary dock mirrors the primary's edge so the two meet in the middle of the span (issue: per-monitor edge).
++        edge: mirror_edge(host.prefs.position),
+         placed: Vec::new(),
+         left: None,
+         middle: None,
+@@ -1799,7 +1835,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
+     };
+     dock.content = host.content_of(&dock);
+     // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
+-    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
++    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(dock.edge != DockEdge::Bottom, dock.content.search, plan::clock_width(&lines), dock.content.bell);
+     let Some(geo) = host.compute_geo(&dock) else { return };
+     let scale = d.info.scale();
+     dock.geo = Some(geo);
+@@ -2064,12 +2100,12 @@ fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
+ fn slide_offset(edge: DockEdge, screen: Rect, wins: &[(isize, Rect)], p: f32) -> (i32, i32) {
+     let far = wins
+         .iter()
+-        .map(|(_, r)| if edge == DockEdge::Right { screen.right - r.left } else { screen.bottom - r.top })
++        .map(|(_, r)| if edge != DockEdge::Bottom { screen.right - r.left } else { screen.bottom - r.top })
+         .max()
+         .unwrap_or(0)
+         .max(0);
+     let d = (far as f32 * p.clamp(-0.2, 1.0)).round() as i32;
+-    if edge == DockEdge::Right { (d, 0) } else { (0, d) }
++    if edge != DockEdge::Bottom { (d, 0) } else { (0, d) }
+ }
+ 
+ /// Whether sliding all the way would put an island on another monitor (`others`): past this dock's edge there is no void to
+@@ -2298,7 +2334,7 @@ fn autohide_step(cx: &mut App) -> bool {
+                 || d.geo.as_ref().is_some_and(|g| {
+                     rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right])
+                 });
+-            (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered)
++            (d.id, rect, band_thickness_for(unit, side_unit, d.edge != DockEdge::Bottom, false), covered)
+         })
+         .collect();
+     // Each dock answers for its own monitor: with hiding only for windows a window over one dock
+@@ -2311,7 +2347,7 @@ fn autohide_step(cx: &mut App) -> bool {
+         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
+         let edge = h.prefs.position;
+         let r = layout::edge_axes(r, edge);
+-        let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
++        let (x, y) = if edge != DockEdge::Bottom { (y, x) } else { (x, y) };
+         let in_x = x >= r.left && x < r.right;
+         // (the inward coordinate must still be inside this monitor: on stacked monitors a bare
+         // `y >= bottom - band` also matches every point of the next monitor below, so the upper
+@@ -3016,7 +3052,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
+     };
+     let scale = monitor.scale();
+     let size = fitted_factor(prefs.size, &monitor, prefs.position);
+-    let side_size = fitted_side_factor(&prefs, &monitor);
++    let side_size = fitted_side_factor(&prefs, &monitor, prefs.position);
+     let env = Env::read_sized(scale, size);
+     cx.set_global(env);
+ 
+@@ -3028,6 +3064,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
+         id: MonId::HOME,
+         name: None,
+         monitor,
++        edge: prefs.position,
+         placed: Vec::new(),
+         left: None,
+         middle: None,
+diff --git a/crates/rf-app/src/dock/sys_menu.rs b/crates/rf-app/src/dock/sys_menu.rs
+index 706806b..62c8e4b 100644
+--- a/crates/rf-app/src/dock/sys_menu.rs
++++ b/crates/rf-app/src/dock/sys_menu.rs
+@@ -206,7 +206,11 @@ fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
+ fn room_of(basis: Basis) -> f32 {
+     match basis.edge {
+         DockEdge::Bottom => room_above(basis.glass.top, basis.work.top, basis.scale, geo::GAP),
++        
++        DockEdge::Top => room_above(basis.glass.top, basis.work.top, basis.scale, geo::GAP),
+         DockEdge::Right => basis.work.height() as f32 / basis.scale.max(0.01),
++    
++        DockEdge::Left => basis.work.height() as f32 / basis.scale.max(0.01),
+     }
+ }
+ 
+diff --git a/crates/rf-app/src/dock/tray_strip.rs b/crates/rf-app/src/dock/tray_strip.rs
+index 5ebb541..c81c37c 100644
+--- a/crates/rf-app/src/dock/tray_strip.rs
++++ b/crates/rf-app/src/dock/tray_strip.rs
+@@ -1029,7 +1029,7 @@ fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
+     let st = cx.try_global::<TrayState>()?;
+     let (glass, unit) = glass_and_unit(cx)?;
+     let edge = host::dock_edge(cx);
+-    if edge == rf_win::dock::layout::DockEdge::Right {
++    if edge != rf_win::dock::layout::DockEdge::Bottom {
+         if overflow_rect(cx).is_some_and(|r| r.contains(cursor.0, cursor.1)) {
+             return Some(ts::drop_target(&Geometry { glass: Rect::new(0, 0, 0, 0), scale: unit, visible: st.lay.visible.len(), chevron: false, overflow: overflow_rect(cx) }, cursor));
+         }
+diff --git a/crates/rf-shellguard/src/tbwork.rs b/crates/rf-shellguard/src/tbwork.rs
+index b15548a..f39fff8 100644
+--- a/crates/rf-shellguard/src/tbwork.rs
++++ b/crates/rf-shellguard/src/tbwork.rs
+@@ -27,11 +27,29 @@ use crate::statefile::WorkAreaRec;
+ use crate::tbmodel::{MonitorGeom, WorkChange};
+ 
+ /// The edge occupied by the dock, independently of the hidden Explorer taskbar.
++///
++/// `Bottom` and `Right` are the edges the UI exposes. `Left` and `Top` are reached only through
++/// per-monitor placement (a dock mirrored onto a secondary monitor): see `rf-app`'s dock host, where
++/// a secondary dock takes the edge opposite its primary's. The layout and band code treat any edge
++/// other than `Bottom` as a vertical side edge.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum DockEdge {
+     #[default]
+     Bottom,
+     Right,
++    Left,
++    Top,
++}
++
++/// The edge opposite a vertical side edge's hand: `Right` <-> `Left`, `Bottom` <-> `Bottom`, `Top` <-> `Top`.
++/// Used to place a secondary dock on the hand that meets the primary's in the middle of a multi-monitor span.
++pub fn opposite(edge: DockEdge) -> DockEdge {
++    match edge {
++        DockEdge::Right => DockEdge::Left,
++        DockEdge::Left => DockEdge::Right,
++        DockEdge::Bottom => DockEdge::Bottom,
++        DockEdge::Top => DockEdge::Top,
++    }
+ }
+ 
+ /// A monitor minus the dock's reservation. Leave at least one pixel of usable space.
+@@ -41,6 +59,8 @@ pub fn monitor_less_band_on(monitor: [i32; 4], thickness: i32, edge: DockEdge) -
+     match edge {
+         DockEdge::Bottom => [left, top, right, (bottom - thickness).max(top + 1)],
+         DockEdge::Right => [left, top, (right - thickness).max(left + 1), bottom],
++        DockEdge::Top => [left, (top + thickness).min(bottom - 1), right, bottom],
++        DockEdge::Left => [(left + thickness).min(right - 1), top, right, bottom],
+     }
+ }
+ 
+@@ -220,6 +240,8 @@ impl EdgePlan {
+         Some(match edge {
+             DockEdge::Bottom => [l, target[3], r, b],
+             DockEdge::Right => [target[2], t, r, b],
++            DockEdge::Top => [l, t, r, target[1]],
++            DockEdge::Left => [l, t, target[0], b],
+         })
+     }
+ }
+diff --git a/crates/rf-win/src/dock/band_backdrop.rs b/crates/rf-win/src/dock/band_backdrop.rs
+index 6cb1537..3f45a75 100644
+--- a/crates/rf-win/src/dock/band_backdrop.rs
++++ b/crates/rf-win/src/dock/band_backdrop.rs
+@@ -140,6 +140,15 @@ pub fn band_rect(monitor: Rect, work: Rect, edge: DockEdge, fallback_thickness:
+                 Rect::new(monitor.left, monitor.bottom - t, monitor.right, monitor.bottom)
+             }
+         }
++        
++        DockEdge::Top => {
++            if work.top > monitor.top && work.top < monitor.bottom {
++                Rect::new(monitor.left, monitor.top, monitor.right, work.top)
++            } else {
++                let t = fallback_thickness.clamp(1, monitor.height().max(1));
++                Rect::new(monitor.left, monitor.top, monitor.right, monitor.top + t)
++            }
++        }
+         DockEdge::Right => {
+             if work.right < monitor.right && work.right > monitor.left {
+                 Rect::new(work.right, monitor.top, monitor.right, monitor.bottom)
+@@ -148,6 +157,15 @@ pub fn band_rect(monitor: Rect, work: Rect, edge: DockEdge, fallback_thickness:
+                 Rect::new(monitor.right - t, monitor.top, monitor.right, monitor.bottom)
+             }
+         }
++    
++        DockEdge::Left => {
++            if work.left > monitor.left && work.left < monitor.right {
++                Rect::new(monitor.left, monitor.top, work.left, monitor.bottom)
++            } else {
++                let t = fallback_thickness.clamp(1, monitor.width().max(1));
++                Rect::new(monitor.left, monitor.top, monitor.left + t, monitor.bottom)
++            }
++        }
+     }
+ }
+ 
+@@ -187,6 +205,17 @@ pub fn progressive_wipe_clips(
+                 Some([0.0, 0.0, (bar_l - w.left as f32).max(0.0), w.height().max(0) as f32])
+             }
+         }
++        
++        DockEdge::Top => {
++            let bar_l = bar_ltrb[0];
++            if bar_l >= w.right as f32 {
++                None
++            } else if bar_l <= w.left as f32 {
++                Some([0.0; 4])
++            } else {
++                Some([0.0, 0.0, (bar_l - w.left as f32).max(0.0), w.height().max(0) as f32])
++            }
++        }
+         DockEdge::Right => {
+             let bar_t = bar_ltrb[1];
+             if bar_t >= w.bottom as f32 {
+@@ -197,6 +226,17 @@ pub fn progressive_wipe_clips(
+                 Some([0.0, 0.0, w.width().max(0) as f32, (bar_t - w.top as f32).max(0.0)])
+             }
+         }
++    
++        DockEdge::Left => {
++            let bar_t = bar_ltrb[1];
++            if bar_t >= w.bottom as f32 {
++                None
++            } else if bar_t <= w.top as f32 {
++                Some([0.0; 4])
++            } else {
++                Some([0.0, 0.0, w.width().max(0) as f32, (bar_t - w.top as f32).max(0.0)])
++            }
++        }
+     });
+ 
+     let right_clip = right_win.and_then(|w| match edge {
+@@ -210,6 +250,17 @@ pub fn progressive_wipe_clips(
+                 Some([(bar_r - w.left as f32).max(0.0), 0.0, w.width().max(0) as f32, w.height().max(0) as f32])
+             }
+         }
++        
++        DockEdge::Top => {
++            let bar_r = bar_ltrb[2];
++            if bar_r <= w.left as f32 {
++                None
++            } else if bar_r >= w.right as f32 {
++                Some([0.0; 4])
++            } else {
++                Some([(bar_r - w.left as f32).max(0.0), 0.0, w.width().max(0) as f32, w.height().max(0) as f32])
++            }
++        }
+         DockEdge::Right => {
+             let bar_b = bar_ltrb[3];
+             if bar_b <= w.top as f32 {
+@@ -220,6 +271,17 @@ pub fn progressive_wipe_clips(
+                 Some([0.0, (bar_b - w.top as f32).max(0.0), w.width().max(0) as f32, w.height().max(0) as f32])
+             }
+         }
++    
++        DockEdge::Left => {
++            let bar_b = bar_ltrb[3];
++            if bar_b <= w.top as f32 {
++                None
++            } else if bar_b >= w.bottom as f32 {
++                Some([0.0; 4])
++            } else {
++                Some([0.0, (bar_b - w.top as f32).max(0.0), w.width().max(0) as f32, w.height().max(0) as f32])
++            }
++        }
+     });
+ 
+     (left_clip, mid_clip, right_clip)
+@@ -253,7 +315,11 @@ pub fn pill_wipe_effects(
+     if let Some((g, w)) = left {
+         let (bar_edge, g_outer, g_inner, w_origin, inner_rim_idx) = match edge {
+             DockEdge::Bottom => (bar_ltrb[0], g.left as f32, g.right as f32, w.left as f32, 2usize),
++            
++        DockEdge::Top => (bar_ltrb[0], g.left as f32, g.right as f32, w.left as f32, 2usize),
+             DockEdge::Right => (bar_ltrb[1], g.top as f32, g.bottom as f32, w.top as f32, 3usize),
++        
++        DockEdge::Left => (bar_ltrb[1], g.top as f32, g.bottom as f32, w.top as f32, 3usize),
+         };
+         left_fx.rim_edges[inner_rim_idx] = ((bar_edge - g_inner) / fade_dist).clamp(0.0, 1.0);
+         let span = (g_inner - g_outer).max(1.0);
+@@ -267,7 +333,11 @@ pub fn pill_wipe_effects(
+             let extent = (cut - w_origin).max(0.0);
+             Some(match edge {
+                 DockEdge::Bottom => [0.0, 0.0, extent, w.height().max(0) as f32],
++                
++        DockEdge::Top => [0.0, 0.0, extent, w.height().max(0) as f32],
+                 DockEdge::Right => [0.0, 0.0, w.width().max(0) as f32, extent],
++            
++        DockEdge::Left => [0.0, 0.0, w.width().max(0) as f32, extent],
+             })
+         };
+     }
+@@ -276,7 +346,11 @@ pub fn pill_wipe_effects(
+     if let Some((g, w)) = right {
+         let (bar_edge, g_inner, g_outer, w_origin, inner_rim_idx) = match edge {
+             DockEdge::Bottom => (bar_ltrb[2], g.left as f32, g.right as f32, w.left as f32, 0usize),
++            
++        DockEdge::Top => (bar_ltrb[2], g.left as f32, g.right as f32, w.left as f32, 0usize),
+             DockEdge::Right => (bar_ltrb[3], g.top as f32, g.bottom as f32, w.top as f32, 1usize),
++        
++        DockEdge::Left => (bar_ltrb[3], g.top as f32, g.bottom as f32, w.top as f32, 1usize),
+         };
+         right_fx.rim_edges[inner_rim_idx] = ((g_inner - bar_edge) / fade_dist).clamp(0.0, 1.0);
+         let span = (g_outer - g_inner).max(1.0);
+@@ -290,7 +364,11 @@ pub fn pill_wipe_effects(
+             let start = (cut - w_origin).max(0.0);
+             Some(match edge {
+                 DockEdge::Bottom => [start, 0.0, w.width().max(0) as f32, w.height().max(0) as f32],
++                
++        DockEdge::Top => [start, 0.0, w.width().max(0) as f32, w.height().max(0) as f32],
+                 DockEdge::Right => [0.0, start, w.width().max(0) as f32, w.height().max(0) as f32],
++            
++        DockEdge::Left => [0.0, start, w.width().max(0) as f32, w.height().max(0) as f32],
+             })
+         };
+     }
+@@ -319,7 +397,11 @@ pub fn blur_under_weights(
+     let overlap_frac = |rect: Rect| -> f32 {
+         let (bar_min, bar_max, isl_min, isl_max) = match edge {
+             DockEdge::Bottom => (bar_ltrb[0], bar_ltrb[2], rect.left as f32, rect.right as f32),
++            
++        DockEdge::Top => (bar_ltrb[0], bar_ltrb[2], rect.left as f32, rect.right as f32),
+             DockEdge::Right => (bar_ltrb[1], bar_ltrb[3], rect.top as f32, rect.bottom as f32),
++        
++        DockEdge::Left => (bar_ltrb[1], bar_ltrb[3], rect.top as f32, rect.bottom as f32),
+         };
+         let span = isl_max - isl_min;
+         if !bar_min.is_finite() || !bar_max.is_finite() || span <= 0.0 {
+@@ -388,6 +470,21 @@ pub fn merge_bar_frame(start: Rect, band: Rect, start_radius: f32, edge: DockEdg
+             let rim = [smoothstep(0.0, 1.0, l_rem), cross_rim, smoothstep(0.0, 1.0, r_rem), cross_rim];
+             ([l, top, r, bottom], radius, rim)
+         }
++        
++        DockEdge::Top => {
++            let raw_l = lerp(start.left as f32, band.left as f32 - overshoot, e);
++            let raw_r = lerp(start.right as f32, band.right as f32 + overshoot, e);
++            let l = raw_l.clamp(band.left as f32, band.right as f32);
++            let r = raw_r.clamp(band.left as f32, band.right as f32);
++            let top = lerp(start.top as f32, band.top as f32, v_e).clamp(band.top as f32, band.bottom as f32);
++            let bottom = lerp(start.bottom as f32, band.bottom as f32, v_e).clamp(band.top as f32, band.bottom as f32);
++
++            let l_rem = ((raw_l - (band.left as f32 - overshoot)) / exit_span).clamp(0.0, 1.0);
++            let r_rem = (((band.right as f32 + overshoot) - raw_r) / exit_span).clamp(0.0, 1.0);
++            let radius = r0 * l_rem.max(r_rem);
++            let rim = [smoothstep(0.0, 1.0, l_rem), cross_rim, smoothstep(0.0, 1.0, r_rem), cross_rim];
++            ([l, top, r, bottom], radius, rim)
++        }
+         DockEdge::Right => {
+             let raw_t = lerp(start.top as f32, band.top as f32 - overshoot, e);
+             let raw_b = lerp(start.bottom as f32, band.bottom as f32 + overshoot, e);
+@@ -402,6 +499,21 @@ pub fn merge_bar_frame(start: Rect, band: Rect, start_radius: f32, edge: DockEdg
+             let rim = [cross_rim, smoothstep(0.0, 1.0, t_rem), cross_rim, smoothstep(0.0, 1.0, b_rem)];
+             ([l, top, r, bottom], radius, rim)
+         }
++    
++        DockEdge::Left => {
++            let raw_t = lerp(start.top as f32, band.top as f32 - overshoot, e);
++            let raw_b = lerp(start.bottom as f32, band.bottom as f32 + overshoot, e);
++            let top = raw_t.clamp(band.top as f32, band.bottom as f32);
++            let bottom = raw_b.clamp(band.top as f32, band.bottom as f32);
++            let l = lerp(start.left as f32, band.left as f32, v_e).clamp(band.left as f32, band.right as f32);
++            let r = lerp(start.right as f32, band.right as f32, v_e).clamp(band.left as f32, band.right as f32);
++
++            let t_rem = ((raw_t - (band.top as f32 - overshoot)) / exit_span).clamp(0.0, 1.0);
++            let b_rem = (((band.bottom as f32 + overshoot) - raw_b) / exit_span).clamp(0.0, 1.0);
++            let radius = r0 * t_rem.max(b_rem);
++            let rim = [cross_rim, smoothstep(0.0, 1.0, t_rem), cross_rim, smoothstep(0.0, 1.0, b_rem)];
++            ([l, top, r, bottom], radius, rim)
++        }
+     }
+ }
+ 
+@@ -473,11 +585,19 @@ pub fn render_solid_pixels_themed(width: usize, height: usize, edge: DockEdge, d
+         let mut pixels = vec![fill; width * height];
+         match edge {
+             DockEdge::Bottom => pixels[0..width].fill(border),
++            
++        DockEdge::Top => pixels[(height - 1) * width..].fill(border),
+             DockEdge::Right => {
+                 for y in 0..height {
+                     pixels[y * width] = border;
+                 }
+             }
++        
++        DockEdge::Left => {
++                for y in 0..height {
++                    pixels[y * width + width - 1] = border;
++                }
++            }
+         }
+         return pixels;
+     }
+@@ -495,6 +615,14 @@ pub fn render_solid_pixels_themed(width: usize, height: usize, edge: DockEdge, d
+                 pixels[y * width..(y + 1) * width].fill(px);
+             }
+         }
++        
++        DockEdge::Top => {
++            let den = height.saturating_sub(1);
++            for y in 0..height {
++                let px = premul_bgra(lerp_u8(start.0, end.0, y, den), lerp_u8(start.1, end.1, y, den), lerp_u8(start.2, end.2, y, den), lerp_u8(start.3, end.3, y, den));
++                pixels[y * width..(y + 1) * width].fill(px);
++            }
++        }
+         DockEdge::Right => {
+             let den = width.saturating_sub(1);
+             let mut row_colors = vec![0u32; width];
+@@ -505,6 +633,17 @@ pub fn render_solid_pixels_themed(width: usize, height: usize, edge: DockEdge, d
+                 pixels[y * width..(y + 1) * width].copy_from_slice(&row_colors);
+             }
+         }
++    
++        DockEdge::Left => {
++            let den = width.saturating_sub(1);
++            let mut row_colors = vec![0u32; width];
++            for (x, slot) in row_colors.iter_mut().enumerate() {
++                *slot = premul_bgra(lerp_u8(start.0, end.0, x, den), lerp_u8(start.1, end.1, x, den), lerp_u8(start.2, end.2, x, den), lerp_u8(start.3, end.3, x, den));
++            }
++            for y in 0..height {
++                pixels[y * width..(y + 1) * width].copy_from_slice(&row_colors);
++            }
++        }
+     }
+     pixels
+ }
+@@ -991,7 +1130,11 @@ mod tests {
+                 let expected_start = if dark { premul_bgra(18, 19, 24, 255) } else { premul_bgra(243, 244, 247, 255) };
+                 match edge {
+                     DockEdge::Bottom => assert!(pixels[..16].iter().all(|&p| p == expected_start)),
++                    
++        DockEdge::Top => assert!(pixels[..16].iter().all(|&p| p == expected_start)),
+                     DockEdge::Right => assert!((0..12).all(|y| pixels[y * 16] == expected_start)),
++                
++        DockEdge::Left => assert!((0..12).all(|y| pixels[y * 16] == expected_start)),
+                 }
+                 for &p in &pixels {
+                     let a = (p >> 24) & 0xff;
+diff --git a/crates/rf-win/src/dock/layout.rs b/crates/rf-win/src/dock/layout.rs
+index 3efc30a..dcd5283 100644
+--- a/crates/rf-win/src/dock/layout.rs
++++ b/crates/rf-win/src/dock/layout.rs
+@@ -47,13 +47,36 @@ impl Rect {
+ 
+ /// Convert between screen coordinates and the dock's along-edge/inward axes.
+ /// The right edge's along-edge coordinate is screen Y. This conversion is its own inverse.
++/// Maps a rectangle between physical screen coordinates and the `DockEdge::Bottom` "logical" space the
++/// layout is computed in. This is the forward (physical -> logical) direction.
++///
++/// `Bottom` and `Right` keep the original behaviour; `Top` is the vertical mirror of `Bottom`. `Left` is a
++/// vertical edge too, but a left-edge dock is the *horizontal mirror* of a right-edge dock across the
++/// monitor's centreline -- a transform that needs the monitor's width, which this pure function does not
++/// have. So here `Left` is treated exactly like `Right` (the same transpose); the host's `geo_for` applies
++/// the centreline mirror to the finished `Geo` (`islands` and `placements`) when the edge is `Left`. That
++/// keeps this function a coordinate permutation (its own inverse for every edge) and leaves the
++/// existing `Bottom`/`Right`/`Top` paths byte-for-byte unchanged.
+ pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
+     match edge {
+         DockEdge::Bottom => rect,
+-        DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
++        DockEdge::Right | DockEdge::Left => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
++        DockEdge::Top => Rect::new(rect.right, rect.bottom, rect.left, rect.top),
+     }
+ }
+ 
++/// The inverse of [`edge_axes`]: from the bottom-edge "logical" space back to physical screen coordinates.
++/// For every edge this equals [`edge_axes`] (a permutation), so `Left` is also handled by the host mirror.
++pub fn edge_axes_back(rect: Rect, edge: DockEdge) -> Rect {
++    edge_axes(rect, edge)
++}
++
++/// Mirror `rect` across the vertical line `x = cx` (used by the host to turn a right-edge layout into a
++/// left-edge one). The y-axis is untouched; only the horizontal position flips.
++pub fn mirror_x(rect: Rect, cx: i32) -> Rect {
++    Rect::new(2 * cx - rect.right, rect.top, 2 * cx - rect.left, rect.bottom)
++}
++
+ /// Distance of every island's bottom edge from the bottom of the work area, logical px. The same room is kept above the middle island
+ /// (`RESERVED_HEIGHT`), so this is both gaps a maximized window's user sees: under the dock and between the dock and the window.
+ /// (10, then 6, until a user asked twice for less room above and below the dock.)
+@@ -246,9 +269,9 @@ pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, si
+ pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32, edge: DockEdge) -> Islands {
+     let layout = islands_with(edge_axes(work, edge), scale, widths, side_height);
+     Islands {
+-        left: edge_axes(layout.left, edge),
+-        middle: edge_axes(layout.middle, edge),
+-        right: edge_axes(layout.right, edge),
++        left: edge_axes_back(layout.left, edge),
++        middle: edge_axes_back(layout.middle, edge),
++        right: edge_axes_back(layout.right, edge),
+     }
+ }
+ 
+@@ -259,16 +282,18 @@ pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32,
+ /// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (the bottom
+ /// edge only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
+ pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>) -> Islands {
+-    let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
++    // Any edge other than `Bottom` is a vertical side edge (Right or Left): with `side_tall`, the side columns
++    // keep their own scaled height, not the middle island's. `Bottom` alone is horizontal.
++    let side_base = if edge != DockEdge::Bottom && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
+     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
+     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
+-    let at_least_middle = side_tall && edge != DockEdge::Right;
++    let at_least_middle = side_tall && edge == DockEdge::Bottom;
+     let bottom = edge == DockEdge::Bottom;
+     let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
+     Islands {
+-        left: edge_axes(layout.left, edge),
+-        middle: edge_axes(layout.middle, edge),
+-        right: edge_axes(layout.right, edge),
++        left: edge_axes_back(layout.left, edge),
++        middle: edge_axes_back(layout.middle, edge),
++        right: edge_axes_back(layout.right, edge),
+     }
+ }
+ 
+@@ -334,8 +359,8 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow:
+     };
+     let p = placements(&logical, edge_axes(monitor, edge), scale, shadow);
+     let physical = |p: Placement| Placement {
+-        window: edge_axes(p.window, edge),
+-        glass: edge_axes(p.glass, edge),
++        window: edge_axes_back(p.window, edge),
++        glass: edge_axes_back(p.glass, edge),
+     };
+     Placements { left: physical(p.left), middle: physical(p.middle), right: physical(p.right) }
+ }
+@@ -383,7 +408,7 @@ pub fn placement_area(work: Rect, band: Option<Rect>, monitor: Rect) -> Rect {
+ }
+ 
+ pub fn placement_area_on_edge(work: Rect, band: Option<Rect>, monitor: Rect, edge: DockEdge) -> Rect {
+-    edge_axes(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
++    edge_axes_back(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
+ }
+ 
+ #[cfg(test)]
+@@ -489,6 +514,31 @@ mod tests {
+         assert_eq!(placement_area_on_edge(usable, Some(reserve), work, DockEdge::Right), work);
+     }
+ 
++    #[test]
++    fn edge_axes_is_its_own_inverse_for_every_edge() {
++        // the layout relies on `edge_axes` being a permutation (its own inverse) for all four edges:
++        // the host mirrors a left dock across the centreline and `zoomwatch` does the same to detect
++        // docked windows, both depending on the transpose round-tripping exactly
++        let r = Rect::new(10, 20, 30, 40);
++        for edge in [DockEdge::Bottom, DockEdge::Right, DockEdge::Left, DockEdge::Top] {
++            assert_eq!(edge_axes(edge_axes(r, edge), edge), r);
++        }
++    }
++
++    #[test]
++    fn a_left_docked_window_mirrors_to_the_right_edge_coordinate() {
++        // `zoomwatch` mirrors a left-edge dock's window and glass across the monitor centreline, then reuses
++        // the right-edge "docked under" test (which checks the logical bottom). This must put a window
++        // snapped to the work area's left edge at the logical bottom the test compares against.
++        let monitor = Rect::new(0, 0, 2560, 1440);
++        let cx = (monitor.left + monitor.right) / 2;
++        let work = Rect::new(0, 0, 2480, 1440);
++        let window = Rect::new(work.left, work.top, work.left + 1200, work.bottom); // snapped to the left
++        let logical = edge_axes(mirror_x(window, cx), DockEdge::Left);
++        let work_bottom = 2 * cx - work.left; // `band_on_edge`'s formula for a left edge
++        assert_eq!(logical.bottom, work_bottom);
++    }
++
+     #[test]
+     fn bottom_edge_layout_is_exactly_the_existing_layout() {
+         let work = Rect::new(-2560, 0, 0, 1440);
+diff --git a/crates/rf-win/src/dock/panel.rs b/crates/rf-win/src/dock/panel.rs
+index a20da8c..7057d2d 100644
+--- a/crates/rf-win/src/dock/panel.rs
++++ b/crates/rf-win/src/dock/panel.rs
+@@ -63,6 +63,8 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect)
+ pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect, edge: DockEdge) -> Rect {
+     match edge {
+         DockEdge::Bottom => place(glass, size, scale, side, work),
++        
++        DockEdge::Top => place(glass, size, scale, side, work),
+         DockEdge::Right => {
+             let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
+             let w = px(size.0, scale).clamp(1, right - work.left);
+@@ -74,6 +76,18 @@ pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work
+             let top = wanted.clamp(work.top, (work.bottom - h).max(work.top));
+             Rect::from_xywh(right - w, top, w, h)
+         }
++    
++        DockEdge::Left => {
++            let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
++            let w = px(size.0, scale).clamp(1, right - work.left);
++            let h = px(size.1, scale).clamp(1, work.height().max(1));
++            let wanted = match side {
++                Side::Left => glass.top,
++                Side::Right => glass.bottom - h,
++            };
++            let top = wanted.clamp(work.top, (work.bottom - h).max(work.top));
++            Rect::from_xywh(right - w, top, w, h)
++        }
+     }
+ }
+ 
+@@ -103,6 +117,17 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
+             let top = (bottom - panel.height()).max(work.top);
+             Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
+         }
++        
++        DockEdge::Top => {
++            let top = others
++                .iter()
++                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left)
++                .map(|o| o.bottom + gap)
++                .fold(panel.top, i32::max)
++                .min(work.bottom - 1);
++            let bottom = (top + panel.height()).min(work.bottom);
++            Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
++        }
+         DockEdge::Right => {
+             let right = others
+                 .iter()
+@@ -113,6 +138,17 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
+             let left = (right - panel.width()).max(work.left);
+             Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
+         }
++    
++        DockEdge::Left => {
++            let left = others
++                .iter()
++                .filter(|o| o.width() > 0 && o.height() > 0 && o.top < panel.bottom && o.bottom > panel.top)
++                .map(|o| o.right + gap)
++                .fold(panel.left, i32::max)
++                .min(work.right - 1);
++            let right = (left + panel.width()).min(work.right);
++            Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
++        }
+     }
+ }
+ 
+diff --git a/crates/rf-win/src/dock/system.rs b/crates/rf-win/src/dock/system.rs
+index 8f75ab0..41aac55 100644
+--- a/crates/rf-win/src/dock/system.rs
++++ b/crates/rf-win/src/dock/system.rs
+@@ -838,18 +838,30 @@ fn secondary_taskbars() -> Vec<Rect> {
+ fn untrim_autohidden(asked: Rect, got: Rect, bars: &[Rect], edge: DockEdge) -> Rect {
+     let across = |b: &Rect| match edge {
+         DockEdge::Bottom => b.left < asked.right && b.right > asked.left && b.right - b.left >= (asked.right - asked.left) / 2,
++        
++        DockEdge::Top => b.left < asked.right && b.right > asked.left && b.right - b.left >= (asked.right - asked.left) / 2,
+         DockEdge::Right => b.top < asked.bottom && b.bottom > asked.top && b.bottom - b.top >= (asked.bottom - asked.top) / 2,
++    
++        DockEdge::Left => b.top < asked.bottom && b.bottom > asked.top && b.bottom - b.top >= (asked.bottom - asked.top) / 2,
+     };
+     let (cut, thick): (i32, fn(&Rect) -> i32) = match edge {
+         DockEdge::Bottom => (asked.bottom - got.bottom, |b| b.bottom - b.top),
++        
++        DockEdge::Top => (asked.top - got.top, |b| b.bottom - b.top),
+         DockEdge::Right => (asked.right - got.right, |b| b.right - b.left),
++    
++        DockEdge::Left => (asked.left - got.left, |b| b.right - b.left),
+     };
+     if cut <= 0 || !bars.iter().any(|b| across(b) && (thick(b) - cut).abs() <= 1) {
+         return got;
+     }
+     match edge {
+         DockEdge::Bottom => Rect::new(got.left, got.top, got.right, asked.bottom),
++        
++        DockEdge::Top => Rect::new(got.left, asked.top, got.right, got.bottom),
+         DockEdge::Right => Rect::new(got.left, got.top, asked.right, got.bottom),
++    
++        DockEdge::Left => Rect::new(asked.left, got.top, got.right, got.bottom),
+     }
+ }
+ 
+@@ -893,7 +905,11 @@ impl AppBarCalls for RealBar {
+         let mut d = bar_data(self.hwnd);
+         d.uEdge = match self.edge {
+             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
++
++        DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
+             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
++
++        DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
+         };
+         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
+         unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) };
+@@ -912,7 +928,11 @@ impl AppBarCalls for RealBar {
+         let mut d = bar_data(self.hwnd);
+         d.uEdge = match self.edge {
+             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
++
++        DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
+             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
++
++        DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
+         };
+         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
+         unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) };
+diff --git a/crates/rf-win/src/dock/thin.rs b/crates/rf-win/src/dock/thin.rs
+index 3138e60..c4f68f2 100644
+--- a/crates/rf-win/src/dock/thin.rs
++++ b/crates/rf-win/src/dock/thin.rs
+@@ -1,4 +1,4 @@
+-﻿//! The thin dock: while a maximised window is on the dock's monitor the middle island drops to the height of the side islands, so the
++//! The thin dock: while a maximised window is on the dock's monitor the middle island drops to the height of the side islands, so the
+ //! screen gives that room to the window, and grows back to its full size when the pointer comes near. Pure rules, no window and no
+ //! clock of their own: the app feeds them facts and the time, and every rule has a test.
+ //!
+@@ -526,7 +526,12 @@ pub fn counts_as_maximized(f: &WinFacts) -> bool {
+ /// the dock, or to an upper quarter, is not under it and changes nothing; one that ends lower than the edge goes under the dock like
+ /// under any taskbar.
+ pub fn docked_under(window: Rect, work_bottom: i32, glass: Rect, below: i32) -> bool {
+-    window.bottom >= work_bottom - DOCK_ABOVE && window.bottom <= work_bottom + below.max(0) && window.top < work_bottom && window.left < glass.right && window.right > glass.left
++    // The glass may be left/right-inverted by an edge transpose (a top-edge dock's middle island), so
++    // compare the along-edge spans as intervals rather than assuming `left < right`. For the usual
++    // non-inverted rects this is byte-for-byte the original test.
++    let glass_l = glass.left.min(glass.right);
++    let glass_r = glass.left.max(glass.right);
++    window.bottom >= work_bottom - DOCK_ABOVE && window.bottom <= work_bottom + below.max(0) && window.top < work_bottom && window.left.min(window.right) < glass_r && window.left.max(window.right) > glass_l
+ }
+ 
+ /// How far under the work area's bottom a docked window's rectangle may end on a monitor of this scale ([`DOCK_BELOW`]), device px.
+diff --git a/crates/rf-win/src/dock/zoomwatch.rs b/crates/rf-win/src/dock/zoomwatch.rs
+index c3c0d90..c74aade 100644
+--- a/crates/rf-win/src/dock/zoomwatch.rs
++++ b/crates/rf-win/src/dock/zoomwatch.rs
+@@ -339,10 +339,34 @@ pub fn band_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout
+         }
+         BOOL(1)
+     }
+-    // the edge a docked window stands on: the monitor's work area as it is now
++    // the edge a docked window stands on: the monitor's work area as it is now. A left-edge dock is the
++    // horizontal mirror of a right-edge dock across the monitor's vertical centreline (the host mirrors
++    // the finished geometry the same way in `geo_for`); mirror the glass here too so the shared
++    // bottom-edge "docked under" test, which only looks at the logical bottom, works for it unchanged.
+     let edge = glass.and_then(|glass| {
+         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+-        unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some(Edge { work_bottom: if position == super::layout::DockEdge::Right { mi.rcWork.right } else { mi.rcWork.bottom }, glass: super::layout::edge_axes(glass, position), position })
++        unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some({
++            let mirror_x = match position {
++                super::layout::DockEdge::Left => Some((mi.rcMonitor.left + mi.rcMonitor.right) / 2),
++                _ => None,
++            };
++            let work_edge = match position {
++                super::layout::DockEdge::Bottom => mi.rcWork.bottom,
++                super::layout::DockEdge::Top => mi.rcWork.top,
++                super::layout::DockEdge::Right => mi.rcWork.right,
++                super::layout::DockEdge::Left => mi.rcWork.left,
++            };
++            // mirrored across the centreline, the left work edge sits where the right one would
++            let work_bottom = match mirror_x {
++                Some(cx) => 2 * cx - work_edge,
++                None => work_edge,
++            };
++            let g = match mirror_x {
++                Some(cx) => super::layout::mirror_x(glass, cx),
++                None => glass,
++            };
++            Edge { work_bottom, glass: super::layout::edge_axes(g, position), position, mirror_x }
++        })
+     });
+     let mut walk = Walk { monitor, pid: std::process::id(), edge, found: false, zoomed: false, holder: None };
+     unsafe {
+@@ -384,6 +408,11 @@ struct Edge {
+     work_bottom: i32,
+     glass: Rect,
+     position: super::layout::DockEdge,
++    /// For a left-edge dock, the monitor's vertical centreline x to mirror a window rect across before the
++    /// `edge_axes` transpose. A left dock is the horizontal mirror of a right dock (the host mirrors the
++    /// finished geometry the same way in `geo_for`); mirroring here turns the shared bottom-edge "docked
++    /// under" test into one that works for it unchanged. `None` for the other edges, which need no mirror.
++    mirror_x: Option<i32>,
+ }
+ 
+ struct Walk {
+@@ -413,7 +442,13 @@ fn is_docked(h: HWND, style: u32, edge: Option<Edge>) -> bool {
+     if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+         return false;
+     }
+-    let rect = super::layout::edge_axes(Rect::new(r.left, r.top, r.right, r.bottom), edge.position);
++    let mut raw = Rect::new(r.left, r.top, r.right, r.bottom);
++    // a left-edge dock is the horizontal mirror of a right-edge dock: reflect the window across the
++    // monitor centreline so its left edge lands on the logical bottom the bottom-edge test checks
++    if let Some(cx) = edge.mirror_x {
++        raw = super::layout::mirror_x(raw, cx);
++    }
++    let rect = super::layout::edge_axes(raw, edge.position);
+     if rect.bottom < edge.work_bottom - super::thin::DOCK_ABOVE { return false; }
+     // (the invisible frame under the edge is as thick as the window's own scale makes it)
+     let scale = match unsafe { GetDpiForWindow(h) } {
